@@ -53,6 +53,9 @@ export MENANDMICE_USERNAME=<your username>
 export MENANDMICE_PASSWORD=<your password>
 # These open one Micetro session for the Terraform run. The password is not sent on later API calls.
 
+# API key authentication is separate. Do not set the username or password when using it.
+# export MENANDMICE_API_KEY=<mak-...>
+
 make testacc
 
 ```
