@@ -43,6 +43,7 @@ type Cfg struct {
 	MMEndpoint string
 	MMUsername string
 	MMPassword string
+	MMAPIKey   string
 	MMTimezone string
 	TLSVerify  bool
 	Timeout    int
@@ -74,11 +75,8 @@ func ClientInit(c *Cfg) (*Mmclient, error) {
 		return nil, fmt.Errorf("REST API endpoint: %s must start with \"http://\" or \"https://\"", c.MMEndpoint)
 	}
 
-	if c.MMUsername == "" {
-		return nil, errors.New("Invalid username")
-	}
-	if c.MMPassword == "" {
-		return nil, errors.New("Invalid password")
+	if err := client.setAuthorization(c); err != nil {
+		return nil, err
 	}
 	if c.MMTimezone != "" {
 
@@ -108,8 +106,11 @@ func ClientInit(c *Cfg) (*Mmclient, error) {
 		return nil
 	})
 
-	if err := client.startSession(c.MMUsername, c.MMPassword); err != nil {
-		return nil, err
+	// API keys are sent as-is. Username and password open one session.
+	if strings.TrimSpace(c.MMAPIKey) == "" {
+		if err := client.startSession(c.MMUsername, c.MMPassword); err != nil {
+			return nil, err
+		}
 	}
 
 	// Test if we can make a connection
@@ -120,6 +121,28 @@ func ClientInit(c *Cfg) (*Mmclient, error) {
 	}
 
 	return &client, nil
+}
+
+// setAuthorization selects Bearer API-key auth or session auth.
+// With an API key the key is the bearer token. With username and password
+// only the credentials are checked here; ClientInit opens the session.
+// Surrounding whitespace is removed from the key. The key is not logged.
+func (client *Mmclient) setAuthorization(c *Cfg) error {
+	apiKey := strings.TrimSpace(c.MMAPIKey)
+	if apiKey != "" {
+		if c.MMUsername != "" || c.MMPassword != "" {
+			return errors.New("api_key cannot be combined with username or password")
+		}
+		client.SetAuthToken(apiKey)
+		return nil
+	}
+	if c.MMUsername == "" {
+		return errors.New("Invalid username")
+	}
+	if c.MMPassword == "" {
+		return errors.New("Invalid password")
+	}
+	return nil
 }
 
 type DeleteRequest struct {
