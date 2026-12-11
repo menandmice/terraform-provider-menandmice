@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-resty/resty/v2"
@@ -22,6 +23,15 @@ const (
 type Mmclient struct {
 	serverLocation *time.Location
 	resty.Client
+	// sessionMu guards the session token. Concurrent 401s share one re-login
+	// so Terraform's default 10-wide parallelism does not send the password
+	// once per request.
+	sessionMu    sync.Mutex
+	sessionCond  *sync.Cond
+	refreshing   bool
+	sessionToken string
+	username     string
+	password     string
 }
 
 // Cfg config to construct client
@@ -47,6 +57,8 @@ func ClientInit(c *Cfg) (*Mmclient, error) {
 		// default current timezone
 		Client: *resty.New(),
 	}
+	client.sessionCond = sync.NewCond(&client.sessionMu)
+	client.installSessionAuth()
 	client.SetDebug(c.Debug)
 	if c.MMEndpoint == "" {
 		return nil, errors.New("REST API endpoint must be configured")
@@ -81,7 +93,6 @@ func ClientInit(c *Cfg) (*Mmclient, error) {
 		client.SetTLSClientConfig(&tls.Config{InsecureSkipVerify: false})
 	}
 
-	client.SetBasicAuth(c.MMUsername, c.MMPassword)
 	client.SetHeader("Content-Type", "application/json")
 	client.SetHeader("User-Agen", "terraform-provider-menandmice "+c.Version)
 	client.SetTimeout(time.Duration(c.Timeout) * time.Second)
@@ -93,15 +104,18 @@ func ClientInit(c *Cfg) (*Mmclient, error) {
 		return nil
 	})
 
+	if err := client.startSession(c.MMUsername, c.MMPassword); err != nil {
+		return nil, err
+	}
+
 	// Test if we can make a connection
 
 	// TODO use request that need authentication
-	_, err := client.R().Get("")
-	if err != nil {
-		return nil, fmt.Errorf("Could not connect with endpoint: %s\n\t%s", c.MMEndpoint, err)
+	if err := client.connect(c.MMEndpoint); err != nil {
+		return nil, err
 	}
 
-	return &client, err
+	return &client, nil
 }
 
 type DeleteRequest struct {
@@ -195,71 +209,66 @@ func map2filter(filter map[string]interface{}) string {
 
 // TODO add context
 func (c *Mmclient) Get(result interface{}, path string, query map[string]interface{}) error {
-
-	//TODO better error message
 	var errorResponse ErrorResponse
-
-	request := c.R().
-		SetError(&errorResponse).
-		SetResult(&result)
-
-	for key, val := range query {
-
-		request = request.SetQueryParam(key, fmt.Sprintf("%v", val))
-	}
-
-	r, err := request.Get(path)
-
+	r, err := c.execute(func() (*resty.Response, error) {
+		errorResponse = ErrorResponse{}
+		request := c.R().
+			SetError(&errorResponse).
+			SetResult(&result)
+		for key, val := range query {
+			request = request.SetQueryParam(key, fmt.Sprintf("%v", val))
+		}
+		return request.Get(path)
+	})
 	if err != nil {
 		return err
 	}
-
 	return ResponseError(r, errorResponse)
 }
 
 // TODO add context
 func (c *Mmclient) Post(data interface{}, result interface{}, path string) error {
-
-	//TODO better error message
 	var errorResponse ErrorResponse
-	r, err := c.R().
-		SetBody(data).
-		SetError(&errorResponse).
-		SetResult(&result).
-		Post(path)
-
+	r, err := c.execute(func() (*resty.Response, error) {
+		errorResponse = ErrorResponse{}
+		return c.R().
+			SetBody(data).
+			SetError(&errorResponse).
+			SetResult(&result).
+			Post(path)
+	})
 	if err != nil {
 		return err
 	}
-
 	return ResponseError(r, errorResponse)
 }
 
 // TODO add context
 func (c *Mmclient) Delete(data interface{}, path string) error {
-
-	var err error
 	var errorResponse ErrorResponse
-	r, err := c.R().
-		SetBody(data).
-		SetError(&errorResponse).
-		Delete(path)
-
+	r, err := c.execute(func() (*resty.Response, error) {
+		errorResponse = ErrorResponse{}
+		return c.R().
+			SetBody(data).
+			SetError(&errorResponse).
+			Delete(path)
+	})
 	if err != nil {
 		return err
 	}
-
 	return ResponseError(r, errorResponse)
 }
 
 // TODO add context
 func (c *Mmclient) Put(data interface{}, path string) error {
 	var errorResponse ErrorResponse
-	response, err := c.R().
-		SetBody(data).
-		SetError(&errorResponse).
-		Put(path)
-
+	response, err := c.execute(func() (*resty.Response, error) {
+		errorResponse = ErrorResponse{}
+		return c.R().
+			SetBody(data).
+			SetError(&errorResponse).
+			Put(path)
+	})
 	if err != nil {
 		return err
 	}
