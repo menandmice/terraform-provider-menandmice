@@ -70,7 +70,7 @@ func TestClientInitRefreshesSessionOnce(t *testing.T) {
 		case "/mmws/api":
 			n := probes.Add(1)
 			auth := r.Header.Get("Authorization")
-			if n < 3 {
+			if n == 1 {
 				if auth != "Bearer sess-1" {
 					http.Error(w, "unauthorized", http.StatusUnauthorized)
 					return

@@ -27,8 +27,6 @@ type Mmclient struct {
 	// so Terraform's default 10-wide parallelism does not send the password
 	// once per request.
 	sessionMu    sync.Mutex
-	sessionCond  *sync.Cond
-	refreshing   bool
 	sessionToken string
 	username     string
 	password     string
@@ -57,7 +55,6 @@ func ClientInit(c *Cfg) (*Mmclient, error) {
 		// default current timezone
 		Client: *resty.New(),
 	}
-	client.sessionCond = sync.NewCond(&client.sessionMu)
 	client.installSessionAuth()
 	client.SetDebug(c.Debug)
 	if c.MMEndpoint == "" {

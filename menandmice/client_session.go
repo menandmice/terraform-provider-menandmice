@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/go-resty/resty/v2"
 )
@@ -21,7 +20,9 @@ type sessionLoginResponse struct {
 // cannot block the next login.
 func (c *Mmclient) installSessionAuth() {
 	c.OnBeforeRequest(func(_ *resty.Client, r *resty.Request) error {
-		if strings.Contains(r.URL, "micetro/sessions") {
+		// Login sets this header so it does not wait on sessionMu, which
+		// refreshIfStale holds while the login request is in flight.
+		if r.Header.Get("X-Micetro-Session-Login") != "" {
 			return nil
 		}
 		token := c.bearer()
@@ -50,6 +51,7 @@ func (c *Mmclient) postLogin(username, password string) (string, error) {
 	var loggedIn sessionLoginResponse
 	var errorResponse ErrorResponse
 	resp, err := c.R().
+		SetHeader("X-Micetro-Session-Login", "1").
 		SetBody(map[string]string{
 			"loginName": username,
 			"password":  password,
@@ -88,41 +90,34 @@ func (c *Mmclient) connect(endpoint string) error {
 
 // execute runs a request. On 401 it refreshes the session once and retries.
 func (c *Mmclient) execute(do func() (*resty.Response, error)) (*resty.Response, error) {
+	// Snapshot the token before the call. A 401 for that token must not
+	// start another login if a concurrent caller has already replaced it.
+	used := c.bearer()
 	resp, err := do()
 	if err != nil || !unauthorized(resp) || c.username == "" {
 		return resp, err
 	}
-	if err = c.refreshIfStale(c.bearer()); err != nil {
+	if err = c.refreshIfStale(used); err != nil {
 		return resp, err
 	}
 	return do()
 }
 
 // refreshIfStale logs in once when the token is still the one that failed.
-// Other goroutines wait and then reuse that new session.
+// The lock is held for the login so concurrent 401s share that one session.
+// The login request does not take sessionMu.
 func (c *Mmclient) refreshIfStale(stale string) error {
 	c.sessionMu.Lock()
-	for c.refreshing {
-		c.sessionCond.Wait()
-	}
+	defer c.sessionMu.Unlock()
 	if c.sessionToken != stale {
-		c.sessionMu.Unlock()
 		return nil
 	}
-	c.refreshing = true
-	username, password := c.username, c.password
-	c.sessionMu.Unlock()
-
-	token, err := c.postLogin(username, password)
-
-	c.sessionMu.Lock()
-	if err == nil {
-		c.sessionToken = token
+	token, err := c.postLogin(c.username, c.password)
+	if err != nil {
+		return err
 	}
-	c.refreshing = false
-	c.sessionCond.Broadcast()
-	c.sessionMu.Unlock()
-	return err
+	c.sessionToken = token
+	return nil
 }
 
 func (c *Mmclient) bearer() string {
