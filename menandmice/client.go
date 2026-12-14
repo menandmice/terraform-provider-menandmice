@@ -23,13 +23,19 @@ const (
 type Mmclient struct {
 	serverLocation *time.Location
 	resty.Client
-	// sessionMu guards the session token. Concurrent 401s share one re-login
-	// so Terraform's default 10-wide parallelism does not send the password
-	// once per request.
-	sessionMu    sync.Mutex
-	sessionToken string
-	username     string
-	password     string
+	// session is a pointer because several client methods use value
+	// receivers: every copy of Mmclient must share one token and one lock.
+	session *sessionState
+}
+
+// sessionState holds the Micetro session. mu guards token. Concurrent 401s
+// share one re-login so Terraform's default 10-wide parallelism does not
+// send the password once per request.
+type sessionState struct {
+	mu       sync.Mutex
+	token    string
+	username string
+	password string
 }
 
 // Cfg config to construct client
@@ -54,7 +60,8 @@ func init() {
 func ClientInit(c *Cfg) (*Mmclient, error) {
 	client := Mmclient{
 		// default current timezone
-		Client: *resty.New(),
+		Client:  *resty.New(),
+		session: &sessionState{},
 	}
 	client.installSessionAuth()
 	client.SetDebug(c.Debug)

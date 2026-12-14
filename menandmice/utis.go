@@ -2,6 +2,7 @@ package menandmice
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"time"
@@ -70,7 +71,7 @@ func toError(diags diag.Diagnostics) error {
 			message += diag.Summary + "\n"
 
 		}
-		return fmt.Errorf(message)
+		return errors.New(message)
 
 	}
 	return nil
