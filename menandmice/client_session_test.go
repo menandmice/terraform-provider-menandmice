@@ -183,3 +183,49 @@ func writeSession(w http.ResponseWriter, session string) {
 		"result": map[string]string{"session": session},
 	})
 }
+
+// Several client methods have value receivers. A refresh made through one of
+// them must reach the shared client, or the next call logs in again.
+func TestRefreshThroughValueReceiverIsShared(t *testing.T) {
+	t.Parallel()
+
+	var logins atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mmws/api/micetro/sessions":
+			n := logins.Add(1)
+			writeSession(w, "sess-"+itoa(n))
+		default:
+			if r.Header.Get("Authorization") != "Bearer sess-2" && r.URL.Path != "/mmws/api" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"result":{"dnsZones":[],"totalResults":0}}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := ClientInit(&Cfg{
+		MMEndpoint: srv.URL,
+		MMUsername: "apiuser",
+		MMPassword: "secret",
+		TLSVerify:  true,
+		Timeout:    5,
+		Version:    "test",
+	})
+	if err != nil {
+		t.Fatalf("ClientInit() error = %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := client.FindDNSZones(1, map[string]interface{}{}); err != nil {
+			t.Fatalf("FindDNSZones() error = %v", err)
+		}
+	}
+	if got := logins.Load(); got != 2 {
+		t.Fatalf("session logins = %d, want 2 (initial + one refresh)", got)
+	}
+	if got := client.bearer(); got != "sess-2" {
+		t.Fatalf("shared client token = %q, want sess-2", got)
+	}
+}

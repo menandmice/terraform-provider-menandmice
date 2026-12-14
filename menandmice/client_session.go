@@ -20,7 +20,7 @@ type sessionLoginResponse struct {
 // cannot block the next login.
 func (c *Mmclient) installSessionAuth() {
 	c.OnBeforeRequest(func(_ *resty.Client, r *resty.Request) error {
-		// Login sets this header so it does not wait on sessionMu, which
+		// Login sets this header so it does not wait on session.mu, which
 		// refreshIfStale holds while the login request is in flight.
 		if r.Header.Get("X-Micetro-Session-Login") != "" {
 			return nil
@@ -37,8 +37,8 @@ func (c *Mmclient) installSessionAuth() {
 // The password is kept only so a later 401 can open a replacement session.
 // It is not written to logs.
 func (c *Mmclient) startSession(username, password string) error {
-	c.username = username
-	c.password = password
+	c.session.username = username
+	c.session.password = password
 	token, err := c.postLogin(username, password)
 	if err != nil {
 		return err
@@ -94,7 +94,7 @@ func (c *Mmclient) execute(do func() (*resty.Response, error)) (*resty.Response,
 	// start another login if a concurrent caller has already replaced it.
 	used := c.bearer()
 	resp, err := do()
-	if err != nil || !unauthorized(resp) || c.username == "" {
+	if err != nil || !unauthorized(resp) || c.session.username == "" {
 		return resp, err
 	}
 	if err = c.refreshIfStale(used); err != nil {
@@ -105,31 +105,31 @@ func (c *Mmclient) execute(do func() (*resty.Response, error)) (*resty.Response,
 
 // refreshIfStale logs in once when the token is still the one that failed.
 // The lock is held for the login so concurrent 401s share that one session.
-// The login request does not take sessionMu.
+// The login request does not take session.mu.
 func (c *Mmclient) refreshIfStale(stale string) error {
-	c.sessionMu.Lock()
-	defer c.sessionMu.Unlock()
-	if c.sessionToken != stale {
+	c.session.mu.Lock()
+	defer c.session.mu.Unlock()
+	if c.session.token != stale {
 		return nil
 	}
-	token, err := c.postLogin(c.username, c.password)
+	token, err := c.postLogin(c.session.username, c.session.password)
 	if err != nil {
 		return err
 	}
-	c.sessionToken = token
+	c.session.token = token
 	return nil
 }
 
 func (c *Mmclient) bearer() string {
-	c.sessionMu.Lock()
-	defer c.sessionMu.Unlock()
-	return c.sessionToken
+	c.session.mu.Lock()
+	defer c.session.mu.Unlock()
+	return c.session.token
 }
 
 func (c *Mmclient) setToken(token string) {
-	c.sessionMu.Lock()
-	c.sessionToken = token
-	c.sessionMu.Unlock()
+	c.session.mu.Lock()
+	c.session.token = token
+	c.session.mu.Unlock()
 }
 
 func unauthorized(resp *resty.Response) bool {
