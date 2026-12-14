@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-resty/resty/v2"
@@ -22,6 +23,19 @@ const (
 type Mmclient struct {
 	serverLocation *time.Location
 	resty.Client
+	// session is a pointer because several client methods use value
+	// receivers: every copy of Mmclient must share one token and one lock.
+	session *sessionState
+}
+
+// sessionState holds the Micetro session. mu guards token. Concurrent 401s
+// share one re-login so Terraform's default 10-wide parallelism does not
+// send the password once per request.
+type sessionState struct {
+	mu       sync.Mutex
+	token    string
+	username string
+	password string
 }
 
 // Cfg config to construct client
@@ -29,6 +43,7 @@ type Cfg struct {
 	MMEndpoint string
 	MMUsername string
 	MMPassword string
+	MMAPIKey   string
 	MMTimezone string
 	TLSVerify  bool
 	Timeout    int
@@ -45,8 +60,10 @@ func init() {
 func ClientInit(c *Cfg) (*Mmclient, error) {
 	client := Mmclient{
 		// default current timezone
-		Client: *resty.New(),
+		Client:  *resty.New(),
+		session: &sessionState{},
 	}
+	client.installSessionAuth()
 	client.SetDebug(c.Debug)
 	if c.MMEndpoint == "" {
 		return nil, errors.New("REST API endpoint must be configured")
@@ -58,11 +75,8 @@ func ClientInit(c *Cfg) (*Mmclient, error) {
 		return nil, fmt.Errorf("REST API endpoint: %s must start with \"http://\" or \"https://\"", c.MMEndpoint)
 	}
 
-	if c.MMUsername == "" {
-		return nil, errors.New("Invalid username")
-	}
-	if c.MMPassword == "" {
-		return nil, errors.New("Invalid password")
+	if err := client.setAuthorization(c); err != nil {
+		return nil, err
 	}
 	if c.MMTimezone != "" {
 
@@ -81,7 +95,6 @@ func ClientInit(c *Cfg) (*Mmclient, error) {
 		client.SetTLSClientConfig(&tls.Config{InsecureSkipVerify: false})
 	}
 
-	client.SetBasicAuth(c.MMUsername, c.MMPassword)
 	client.SetHeader("Content-Type", "application/json")
 	client.SetHeader("User-Agen", "terraform-provider-menandmice "+c.Version)
 	client.SetTimeout(time.Duration(c.Timeout) * time.Second)
@@ -93,15 +106,43 @@ func ClientInit(c *Cfg) (*Mmclient, error) {
 		return nil
 	})
 
+	// API keys are sent as-is. Username and password open one session.
+	if strings.TrimSpace(c.MMAPIKey) == "" {
+		if err := client.startSession(c.MMUsername, c.MMPassword); err != nil {
+			return nil, err
+		}
+	}
+
 	// Test if we can make a connection
 
 	// TODO use request that need authentication
-	_, err := client.R().Get("")
-	if err != nil {
-		return nil, fmt.Errorf("Could not connect with endpoint: %s\n\t%s", c.MMEndpoint, err)
+	if err := client.connect(c.MMEndpoint); err != nil {
+		return nil, err
 	}
 
-	return &client, err
+	return &client, nil
+}
+
+// setAuthorization selects Bearer API-key auth or session auth.
+// With an API key the key is the bearer token. With username and password
+// only the credentials are checked here; ClientInit opens the session.
+// Surrounding whitespace is removed from the key. The key is not logged.
+func (client *Mmclient) setAuthorization(c *Cfg) error {
+	apiKey := strings.TrimSpace(c.MMAPIKey)
+	if apiKey != "" {
+		if c.MMUsername != "" || c.MMPassword != "" {
+			return errors.New("api_key cannot be combined with username or password")
+		}
+		client.SetAuthToken(apiKey)
+		return nil
+	}
+	if c.MMUsername == "" {
+		return errors.New("Invalid username")
+	}
+	if c.MMPassword == "" {
+		return errors.New("Invalid password")
+	}
+	return nil
 }
 
 type DeleteRequest struct {
@@ -195,71 +236,66 @@ func map2filter(filter map[string]interface{}) string {
 
 // TODO add context
 func (c *Mmclient) Get(result interface{}, path string, query map[string]interface{}) error {
-
-	//TODO better error message
 	var errorResponse ErrorResponse
-
-	request := c.R().
-		SetError(&errorResponse).
-		SetResult(&result)
-
-	for key, val := range query {
-
-		request = request.SetQueryParam(key, fmt.Sprintf("%v", val))
-	}
-
-	r, err := request.Get(path)
-
+	r, err := c.execute(func() (*resty.Response, error) {
+		errorResponse = ErrorResponse{}
+		request := c.R().
+			SetError(&errorResponse).
+			SetResult(&result)
+		for key, val := range query {
+			request = request.SetQueryParam(key, fmt.Sprintf("%v", val))
+		}
+		return request.Get(path)
+	})
 	if err != nil {
 		return err
 	}
-
 	return ResponseError(r, errorResponse)
 }
 
 // TODO add context
 func (c *Mmclient) Post(data interface{}, result interface{}, path string) error {
-
-	//TODO better error message
 	var errorResponse ErrorResponse
-	r, err := c.R().
-		SetBody(data).
-		SetError(&errorResponse).
-		SetResult(&result).
-		Post(path)
-
+	r, err := c.execute(func() (*resty.Response, error) {
+		errorResponse = ErrorResponse{}
+		return c.R().
+			SetBody(data).
+			SetError(&errorResponse).
+			SetResult(&result).
+			Post(path)
+	})
 	if err != nil {
 		return err
 	}
-
 	return ResponseError(r, errorResponse)
 }
 
 // TODO add context
 func (c *Mmclient) Delete(data interface{}, path string) error {
-
-	var err error
 	var errorResponse ErrorResponse
-	r, err := c.R().
-		SetBody(data).
-		SetError(&errorResponse).
-		Delete(path)
-
+	r, err := c.execute(func() (*resty.Response, error) {
+		errorResponse = ErrorResponse{}
+		return c.R().
+			SetBody(data).
+			SetError(&errorResponse).
+			Delete(path)
+	})
 	if err != nil {
 		return err
 	}
-
 	return ResponseError(r, errorResponse)
 }
 
 // TODO add context
 func (c *Mmclient) Put(data interface{}, path string) error {
 	var errorResponse ErrorResponse
-	response, err := c.R().
-		SetBody(data).
-		SetError(&errorResponse).
-		Put(path)
-
+	response, err := c.execute(func() (*resty.Response, error) {
+		errorResponse = ErrorResponse{}
+		return c.R().
+			SetBody(data).
+			SetError(&errorResponse).
+			Put(path)
+	})
 	if err != nil {
 		return err
 	}

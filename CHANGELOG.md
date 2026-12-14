@@ -3,6 +3,11 @@
 
 ## 0.5.1 (Unreleased)
 
+FEATURES:
+
+* Username and password open one Micetro session per provider configuration (`POST /mmws/api/micetro/sessions`). Later requests send that session as `Authorization: Bearer`. A 401 refreshes the session once and retries the request. The password is not sent again on resource calls. Concurrent refreshes share one login.
+* The provider accepts a Micetro API key in `api_key` or `MENANDMICE_API_KEY`. The key is sent as `Authorization: Bearer`. Username and password still authenticate when `api_key` is unset. Setting `api_key` together with `username` or `password` is rejected.
+
 BREAKING CHANGES:
 
 * This provider can now be built with go version 1.26.0

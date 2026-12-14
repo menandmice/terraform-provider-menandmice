@@ -2,6 +2,7 @@ package menandmice
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/go-cty/cty"
@@ -25,17 +26,28 @@ func Provider(version string) func() *schema.Provider {
 				"username": {
 					Type: schema.TypeString,
 					// Required:    true,  // can be set via environment variable
-					Optional:    true,
-					DefaultFunc: schema.EnvDefaultFunc("MENANDMICE_USERNAME", nil),
-					Description: "Micetro username",
+					Optional:      true,
+					DefaultFunc:   schema.EnvDefaultFunc("MENANDMICE_USERNAME", nil),
+					Description:   "Micetro username. The provider opens one session per run and does not resend the password on later requests.",
+					ConflictsWith: []string{"api_key"},
 				},
 				"password": {
 					Type: schema.TypeString,
 					// Required:    true, // can be set via environment variable
-					Optional:    true,
-					Sensitive:   true,
-					DefaultFunc: schema.EnvDefaultFunc("MENANDMICE_PASSWORD", nil),
-					Description: "Micetro password",
+					Optional:      true,
+					Sensitive:     true,
+					DefaultFunc:   schema.EnvDefaultFunc("MENANDMICE_PASSWORD", nil),
+					Description:   "Micetro password",
+					ConflictsWith: []string{"api_key"},
+				},
+				"api_key": {
+					Type: schema.TypeString,
+					// Required:    true, // can be set via environment variable
+					Optional:      true,
+					Sensitive:     true,
+					DefaultFunc:   schema.EnvDefaultFunc("MENANDMICE_API_KEY", nil),
+					Description:   "Micetro API key. Sent as an Authorization Bearer token. Cannot be combined with username or password.",
+					ConflictsWith: []string{"username", "password"},
 				},
 				"tls_verify": {
 					Type:        schema.TypeBool,
@@ -84,6 +96,23 @@ func Provider(version string) func() *schema.Provider {
 	}
 }
 
+func authDiags(params Cfg) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if params.MMAPIKey != "" {
+		if params.MMUsername != "" || params.MMPassword != "" {
+			diags = append(diags, diag.Errorf("api_key cannot be combined with username or password.")...)
+		}
+		return diags
+	}
+	if params.MMUsername == "" {
+		diags = append(diags, diag.Errorf("No username set for provider menandmice.")...)
+	}
+	if params.MMPassword == "" {
+		diags = append(diags, diag.Errorf("No password set for provider menandmice.")...)
+	}
+	return diags
+}
+
 func validTZ() schema.SchemaValidateDiagFunc {
 	return func(v interface{}, k cty.Path) diag.Diagnostics {
 		value, ok := v.(string)
@@ -106,6 +135,7 @@ func configure(version string, p *schema.Provider) func(context.Context, *schema
 			MMEndpoint: d.Get("endpoint").(string),
 			MMUsername: d.Get("username").(string),
 			MMPassword: d.Get("password").(string),
+			MMAPIKey:   strings.TrimSpace(d.Get("api_key").(string)),
 			MMTimezone: d.Get("server_timezone").(string),
 			TLSVerify:  d.Get("tls_verify").(bool),
 			Timeout:    d.Get("timeout").(int),
@@ -115,12 +145,7 @@ func configure(version string, p *schema.Provider) func(context.Context, *schema
 		if params.MMEndpoint == "" {
 			diags = append(diags, diag.Errorf("No REST API endpoint set for provider menandmice.")...)
 		}
-		if params.MMUsername == "" {
-			diags = append(diags, diag.Errorf("No username set for provider menandmice.")...)
-		}
-		if params.MMPassword == "" {
-			diags = append(diags, diag.Errorf("No password set for provider menandmice.")...)
-		}
+		diags = append(diags, authDiags(params)...)
 		if params.MMTimezone == "" {
 			tflog.Warn(ctx, "No Timezone set for Mictro server. Will assume is running in same timezone as this machine")
 		}

@@ -51,6 +51,10 @@ The following Custom Properties have to be created beforehand as well
 export MENANDMICE_ENDPOINT=<api-endpoint> # Path to mmws such as http://localhost:8111 for local deployment
 export MENANDMICE_USERNAME=<your username>
 export MENANDMICE_PASSWORD=<your password>
+# These open one Micetro session for the Terraform run. The password is not sent on later API calls.
+
+# API key authentication is separate. Do not set the username or password when using it.
+# export MENANDMICE_API_KEY=<mak-...>
 
 make testacc
 
