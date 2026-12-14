@@ -22,8 +22,8 @@ var testAccProviders = map[string]func() (*schema.Provider, error){
 var testAccProvider *schema.Provider = Provider("test")()
 
 func TestProvider(t *testing.T) {
-	if provider := Provider("test"); provider != nil {
-		t.Fatalf("could not initialise provier")
+	if provider := Provider("test"); provider == nil {
+		t.Fatalf("could not initialise provider")
 	}
 }
 func testAccPreCheck(t *testing.T) {

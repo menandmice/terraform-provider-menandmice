@@ -27,7 +27,7 @@ func Provider(version string) func() *schema.Provider {
 					// Required:    true,  // can be set via environment variable
 					Optional:    true,
 					DefaultFunc: schema.EnvDefaultFunc("MENANDMICE_USERNAME", nil),
-					Description: "Micetro username",
+					Description: "Micetro username. The provider opens one session per run and does not resend the password on later requests.",
 				},
 				"password": {
 					Type: schema.TypeString,
